@@ -10,6 +10,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.dfq.companion",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSHealthShareUsageDescription": "DFQ reads the health data you choose to sync to your private fitness dashboard.",
         "NSHealthUpdateUsageDescription": "DFQ does not write health data to Apple Health."
       }
