@@ -48,7 +48,15 @@
         "expo-build-properties",
         {
           "android": {
-            "minSdkVersion": 26
+            "minSdkVersion": 26,
+            "enableMinifyInReleaseBuilds": false,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "extraProguardRules": "-keep class dev.matinzd.healthconnect.** { *; }\n-keep class expo.modules.healthconnect.** { *; }",
+            "manifestQueries": {
+              "package": [
+                "com.google.android.apps.healthdata"
+              ]
+            }
           }
         }
       ],
