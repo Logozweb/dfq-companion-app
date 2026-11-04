@@ -10,31 +10,78 @@ import type { HealthReadOptions } from './index';
 
 const DAYS_TO_READ = 14;
 
+const METRIC_BOUNDS: Record<string, [number, number]> = {
+  steps: [0, 200000],
+  distance_meters: [0, 300000],
+  active_calories: [0, 15000],
+  total_calories: [0, 25000],
+  active_minutes: [0, 1440],
+  sleep_minutes: [0, 1440],
+  weight_kg: [20, 400],
+  body_fat_percent: [2, 75],
+  resting_heart_rate: [20, 240],
+  average_heart_rate: [20, 240],
+  hrv_ms: [0, 1000],
+  oxygen_saturation: [50, 100],
+  respiratory_rate: [1, 100],
+};
+
 function dateKey(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  try {
+    if (isNaN(date.getTime())) return '';
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  } catch {
+    return '';
+  }
 }
 
-function sumByDate(samples: readonly { quantity: number; startDate: Date }[]): Map<string, number> {
+function normalizePercentage(val: number): number {
+  if (val <= 0) return 0;
+  if (val <= 1.0) return val * 100;
+  return val;
+}
+
+function sanitizeMetric(key: string, value: number, date: string): HealthMetric | null {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const bounds = METRIC_BOUNDS[key];
+  if (!bounds) return null;
+  if (typeof value !== 'number' || isNaN(value) || !isFinite(value)) return null;
+
+  if (['steps', 'distance_meters', 'active_calories', 'total_calories', 'active_minutes', 'sleep_minutes', 'hrv_ms'].includes(key)) {
+    if (value < bounds[0]) return null;
+    const clamped = Math.min(bounds[1], value);
+    return { key, value: Number(clamped.toFixed(3)), date };
+  }
+
+  if (value < bounds[0] || value > bounds[1]) {
+    return null;
+  }
+
+  return { key, value: Number(value.toFixed(3)), date };
+}
+
+function sumByDate(samples: readonly { quantity: number; startDate: Date }[], todayKey: string): Map<string, number> {
   const values = new Map<string, number>();
   for (const sample of samples) {
-    const key = dateKey(sample.startDate);
+    let key = dateKey(sample.startDate);
+    if (!key) continue;
+    if (key > todayKey) key = todayKey;
     values.set(key, (values.get(key) || 0) + sample.quantity);
   }
   return values;
-}
-
-function metricsFor(key: string, values: Map<string, number>): HealthMetric[] {
-  return Array.from(values, ([date, value]) => ({ key, value: Number(value.toFixed(3)), date }));
 }
 
 export async function readIosHealthData(options: HealthReadOptions = {}): Promise<HealthPayload> {
   if (!isHealthDataAvailable()) throw new Error('Apple Health data is not available on this device.');
 
   const startDate = new Date(Date.now() - DAYS_TO_READ * 24 * 60 * 60 * 1000);
-  const filter = { date: { startDate, endDate: new Date() } };
+  const now = new Date();
+  const filter = { date: { startDate, endDate: now } };
+  const todayKey = dateKey(now);
+
   const quantityTypes = [
     'HKQuantityTypeIdentifierStepCount',
     'HKQuantityTypeIdentifierDistanceWalkingRunning',
@@ -77,55 +124,69 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
     queryWorkoutSamples({ filter, limit: 200, ascending: false }),
   ]);
 
-  const metrics: HealthMetric[] = [
-    ...metricsFor('steps', sumByDate(stepSamples)),
-    ...metricsFor('distance_meters', sumByDate(distanceSamples)),
-    ...metricsFor('active_calories', sumByDate(activeEnergySamples)),
-  ];
+  const rawMetrics: { key: string; value: number; date: string }[] = [];
 
-  const basal = sumByDate(basalEnergySamples);
-  const active = sumByDate(activeEnergySamples);
+  for (const [date, val] of sumByDate(stepSamples, todayKey)) rawMetrics.push({ key: 'steps', value: val, date });
+  for (const [date, val] of sumByDate(distanceSamples, todayKey)) rawMetrics.push({ key: 'distance_meters', value: val, date });
+  for (const [date, val] of sumByDate(activeEnergySamples, todayKey)) rawMetrics.push({ key: 'active_calories', value: val, date });
+
+  const basal = sumByDate(basalEnergySamples, todayKey);
+  const active = sumByDate(activeEnergySamples, todayKey);
   for (const date of new Set([...basal.keys(), ...active.keys()])) {
-    metrics.push({ key: 'total_calories', value: Number(((basal.get(date) || 0) + (active.get(date) || 0)).toFixed(3)), date });
+    rawMetrics.push({ key: 'total_calories', value: (basal.get(date) || 0) + (active.get(date) || 0), date });
   }
 
-  function latestByDate(key: string, samples: readonly { quantity: number; startDate: Date }[], scale = 1): void {
+  function latestByDate(key: string, samples: readonly { quantity: number; startDate: Date }[], isPercent = false): void {
     const latest = new Map<string, { time: number; value: number }>();
     for (const sample of samples) {
-      const date = dateKey(sample.startDate);
+      let date = dateKey(sample.startDate);
+      if (!date) continue;
+      if (date > todayKey) date = todayKey;
       const timestamp = sample.startDate.getTime();
       const current = latest.get(date);
-      if ( ! current || timestamp > current.time ) latest.set(date, { time: timestamp, value: sample.quantity * scale });
+      const val = isPercent ? normalizePercentage(sample.quantity) : sample.quantity;
+      if (!current || timestamp > current.time) latest.set(date, { time: timestamp, value: val });
     }
-    for (const [date, sample] of latest) metrics.push({ key, value: Number(sample.value.toFixed(3)), date });
+    for (const [date, sample] of latest) rawMetrics.push({ key, value: sample.value, date });
   }
+
   latestByDate('weight_kg', weightSamples);
-  latestByDate('body_fat_percent', fatSamples, 100);
+  latestByDate('body_fat_percent', fatSamples, true);
   latestByDate('resting_heart_rate', restingHrSamples);
   latestByDate('hrv_ms', hrvSamples);
-  latestByDate('oxygen_saturation', oxygenSamples, 100);
+  latestByDate('oxygen_saturation', oxygenSamples, true);
   latestByDate('respiratory_rate', respiratorySamples);
 
   const dailyHeartRates = new Map<string, number[]>();
   for (const sample of hrSamples) {
-    const date = dateKey(sample.startDate);
-    const values = dailyHeartRates.get(date) || [];
-    values.push(sample.quantity);
-    dailyHeartRates.set(date, values);
+    if (sample.quantity >= 20 && sample.quantity <= 240) {
+      let date = dateKey(sample.startDate);
+      if (!date) continue;
+      if (date > todayKey) date = todayKey;
+      const values = dailyHeartRates.get(date) || [];
+      values.push(sample.quantity);
+      dailyHeartRates.set(date, values);
+    }
   }
   for (const [date, values] of dailyHeartRates) {
-    metrics.push({ key: 'average_heart_rate', value: Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(3)), date });
+    if (values.length > 0) {
+      rawMetrics.push({ key: 'average_heart_rate', value: values.reduce((sum, v) => sum + v, 0) / values.length, date });
+    }
   }
 
   const asleepIntervals = new Map<string, Array<[number, number]>>();
   for (const sample of sleepSamples) {
-    if ( ! [1, 3, 4, 5, 6].includes(Number(sample.value)) ) continue;
+    if (![1, 3, 4, 5, 6].includes(Number(sample.value))) continue;
     const start = sample.startDate.getTime();
     const end = sample.endDate.getTime();
-    const date = dateKey(sample.endDate);
-    const intervals = asleepIntervals.get(date) || [];
-    intervals.push([start, end]);
-    asleepIntervals.set(date, intervals);
+    if (end > start) {
+      let date = dateKey(sample.endDate);
+      if (!date) continue;
+      if (date > todayKey) date = todayKey;
+      const intervals = asleepIntervals.get(date) || [];
+      intervals.push([start, end]);
+      asleepIntervals.set(date, intervals);
+    }
   }
   for (const [date, intervals] of asleepIntervals) {
     const merged: Array<[number, number]> = [];
@@ -134,27 +195,46 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
       if (last && start <= last[1]) last[1] = Math.max(last[1], end);
       else merged.push([start, end]);
     });
-    const minutes = merged.reduce((sum, [start, end]) => sum + end - start, 0) / 60000;
-    metrics.push({ key: 'sleep_minutes', value: Number(minutes.toFixed(3)), date });
+    const minutes = Math.min(1440, Math.max(0, merged.reduce((sum, [start, end]) => sum + end - start, 0) / 60000));
+    if (minutes > 0) {
+      rawMetrics.push({ key: 'sleep_minutes', value: minutes, date });
+    }
   }
 
   const workoutSeconds = new Map<string, number>();
-  const workouts: HealthWorkout[] = workoutSamples.map((workout) => {
+  const workouts: HealthWorkout[] = [];
+
+  for (const workout of workoutSamples) {
     const sample = workout.toJSON();
-    const duration = Math.max(0, Math.round(workout.duration.quantity));
-    const date = dateKey(workout.startDate);
-    workoutSeconds.set(date, (workoutSeconds.get(date) || 0) + duration);
-    return {
-      id: workout.uuid,
-      name: String(workout.workoutActivityType),
-      started_at: workout.startDate.toISOString(),
-      duration,
-      calories: sample.totalEnergyBurned?.unit.toLowerCase().includes('kcal') ? sample.totalEnergyBurned.quantity : 0,
-      distance: sample.totalDistance?.unit.toLowerCase() === 'm' ? sample.totalDistance.quantity : 0,
-    };
-  });
+    const rawDuration = Math.round(workout.duration.quantity);
+    const duration = Math.min(86400, Math.max(0, rawDuration));
+    let date = dateKey(workout.startDate);
+    if (!date) continue;
+    if (date > todayKey) date = todayKey;
+    if (duration > 0) {
+      workoutSeconds.set(date, (workoutSeconds.get(date) || 0) + duration);
+      workouts.push({
+        id: workout.uuid,
+        name: String(workout.workoutActivityType),
+        started_at: workout.startDate.toISOString(),
+        duration,
+        calories: sample.totalEnergyBurned?.unit.toLowerCase().includes('kcal') ? sample.totalEnergyBurned.quantity : 0,
+        distance: sample.totalDistance?.unit.toLowerCase() === 'm' ? sample.totalDistance.quantity : 0,
+      });
+    }
+  }
+
   for (const [date, seconds] of workoutSeconds) {
-    metrics.push({ key: 'active_minutes', value: Number((seconds / 60).toFixed(3)), date });
+    const activeMins = Math.min(1440, Math.max(0, seconds / 60));
+    if (activeMins > 0) {
+      rawMetrics.push({ key: 'active_minutes', value: activeMins, date });
+    }
+  }
+
+  const metrics: HealthMetric[] = [];
+  for (const item of rawMetrics) {
+    const sanitized = sanitizeMetric(item.key, item.value, item.date);
+    if (sanitized) metrics.push(sanitized);
   }
 
   return { metrics, workouts };
