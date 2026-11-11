@@ -24,6 +24,7 @@
   "submit": {
     "production": {
       "ios": {
+        "ascAppId": "6833480280",
         "ascApiKeyPath": "./credentials/AuthKey_NZ2VS9B6S5.p8",
         "ascApiKeyIssuerId": "8a5b1de9-b2aa-40ad-8b30-a7f1d34d7254",
         "ascApiKeyId": "NZ2VS9B6S5"
