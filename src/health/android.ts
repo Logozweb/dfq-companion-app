@@ -306,5 +306,8 @@ export async function readAndroidHealthData(options: HealthReadOptions = {}): Pr
     }
   }
 
-  return { metrics, workouts };
+  return {
+    metrics: metrics.slice(0, 500),
+    workouts: workouts.slice(0, 100),
+  };
 }

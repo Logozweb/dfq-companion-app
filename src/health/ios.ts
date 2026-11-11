@@ -26,16 +26,33 @@ const METRIC_BOUNDS: Record<string, [number, number]> = {
   respiratory_rate: [1, 100],
 };
 
-function dateKey(date: Date): string {
-  try {
-    if (isNaN(date.getTime())) return '';
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  } catch {
-    return '';
+function toDate(val: any): Date | null {
+  if (!val) return null;
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+  if (typeof val === 'string' || typeof val === 'number') {
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
   }
+  return null;
+}
+
+function toTimestamp(val: any): number {
+  const d = toDate(val);
+  return d ? d.getTime() : 0;
+}
+
+function toIsoString(val: any): string {
+  const d = toDate(val);
+  return d ? d.toISOString() : new Date().toISOString();
+}
+
+function dateKey(val: any): string {
+  const d = toDate(val);
+  if (!d) return '';
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function normalizePercentage(val: number): number {
@@ -63,7 +80,7 @@ function sanitizeMetric(key: string, value: number, date: string): HealthMetric 
   return { key, value: Number(value.toFixed(3)), date };
 }
 
-function sumByDate(samples: readonly { quantity: number; startDate: Date }[], todayKey: string): Map<string, number> {
+function sumByDate(samples: readonly { quantity: number; startDate: any }[], todayKey: string): Map<string, number> {
   const values = new Map<string, number>();
   for (const sample of samples) {
     let key = dateKey(sample.startDate);
@@ -121,7 +138,7 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
     queryQuantitySamples('HKQuantityTypeIdentifierOxygenSaturation', { ...filter, unit: '%', limit: 0 }),
     queryQuantitySamples('HKQuantityTypeIdentifierRespiratoryRate', { ...filter, unit: 'count/min', limit: 0 }),
     queryCategorySamples('HKCategoryTypeIdentifierSleepAnalysis', { ...filter, limit: 0 }),
-    queryWorkoutSamples({ filter, limit: 200, ascending: false }),
+    queryWorkoutSamples({ filter, limit: 100, ascending: false }),
   ]);
 
   const rawMetrics: { key: string; value: number; date: string }[] = [];
@@ -136,13 +153,13 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
     rawMetrics.push({ key: 'total_calories', value: (basal.get(date) || 0) + (active.get(date) || 0), date });
   }
 
-  function latestByDate(key: string, samples: readonly { quantity: number; startDate: Date }[], isPercent = false): void {
+  function latestByDate(key: string, samples: readonly { quantity: number; startDate: any }[], isPercent = false): void {
     const latest = new Map<string, { time: number; value: number }>();
     for (const sample of samples) {
       let date = dateKey(sample.startDate);
       if (!date) continue;
       if (date > todayKey) date = todayKey;
-      const timestamp = sample.startDate.getTime();
+      const timestamp = toTimestamp(sample.startDate);
       const current = latest.get(date);
       const val = isPercent ? normalizePercentage(sample.quantity) : sample.quantity;
       if (!current || timestamp > current.time) latest.set(date, { time: timestamp, value: val });
@@ -177,8 +194,8 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
   const asleepIntervals = new Map<string, Array<[number, number]>>();
   for (const sample of sleepSamples) {
     if (![1, 3, 4, 5, 6].includes(Number(sample.value))) continue;
-    const start = sample.startDate.getTime();
-    const end = sample.endDate.getTime();
+    const start = toTimestamp(sample.startDate);
+    const end = toTimestamp(sample.endDate);
     if (end > start) {
       let date = dateKey(sample.endDate);
       if (!date) continue;
@@ -205,8 +222,11 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
   const workouts: HealthWorkout[] = [];
 
   for (const workout of workoutSamples) {
-    const sample = workout.toJSON();
-    const rawDuration = Math.round(workout.duration.quantity);
+    const sample = typeof (workout as any).toJSON === 'function' ? (workout as any).toJSON() : workout;
+    const durationObj = (workout as any)?.duration;
+    const rawDuration = typeof durationObj === 'number'
+      ? Math.round(durationObj)
+      : Math.round(durationObj?.quantity || 0);
     const duration = Math.min(86400, Math.max(0, rawDuration));
     let date = dateKey(workout.startDate);
     if (!date) continue;
@@ -214,12 +234,12 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
     if (duration > 0) {
       workoutSeconds.set(date, (workoutSeconds.get(date) || 0) + duration);
       workouts.push({
-        id: workout.uuid,
-        name: String(workout.workoutActivityType),
-        started_at: workout.startDate.toISOString(),
+        id: (workout as any).uuid || String(toTimestamp(workout.startDate)),
+        name: String((workout as any).workoutActivityType || 'Workout'),
+        started_at: toIsoString(workout.startDate),
         duration,
-        calories: sample.totalEnergyBurned?.unit.toLowerCase().includes('kcal') ? sample.totalEnergyBurned.quantity : 0,
-        distance: sample.totalDistance?.unit.toLowerCase() === 'm' ? sample.totalDistance.quantity : 0,
+        calories: sample?.totalEnergyBurned?.unit?.toLowerCase()?.includes('kcal') ? sample.totalEnergyBurned.quantity : 0,
+        distance: sample?.totalDistance?.unit?.toLowerCase() === 'm' ? sample.totalDistance.quantity : 0,
       });
     }
   }
@@ -237,5 +257,8 @@ export async function readIosHealthData(options: HealthReadOptions = {}): Promis
     if (sanitized) metrics.push(sanitized);
   }
 
-  return { metrics, workouts };
+  return {
+    metrics: metrics.slice(0, 500),
+    workouts: workouts.slice(0, 100),
+  };
 }
