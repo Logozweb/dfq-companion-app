@@ -14,7 +14,7 @@
         "NSHealthShareUsageDescription": "DFQ reads the health data you choose to sync to your private fitness dashboard.",
         "NSHealthUpdateUsageDescription": "DFQ does not write health data to Apple Health."
       },
-      "buildNumber": "3"
+      "buildNumber": "4"
     },
     "android": {
       "package": "com.dfq.companion",
