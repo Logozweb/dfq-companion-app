@@ -104,7 +104,7 @@ export default function App() {
       setConnection(saved);
       setPassword('');
       await registerHourlyAutoSync();
-      setNotice('Device connected. Allow health and background access, then sync once to enable automatic syncing.');
+      setNotice('Device connected. Tap Continue below to choose which health data to share and start your first sync.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not pair this device.');
     } finally {
@@ -181,7 +181,7 @@ export default function App() {
                 <Text style={styles.syncStatus}>{lastSyncedAt ? `Last synced: ${new Date(lastSyncedAt).toLocaleString()}` : 'Not synced yet'}</Text>
                 {autoSyncError ? <Text style={styles.syncError}>Latest automatic sync issue: {autoSyncError}</Text> : null}
                 <Pressable accessibilityRole="button" disabled={busy} onPress={handleSync} style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed, busy && styles.disabled]}>
-                  {busy ? <ActivityIndicator color="#101317" /> : <Text style={styles.primaryButtonText}>Sync now / allow health access</Text>}
+                  {busy ? <ActivityIndicator color="#101317" /> : <Text style={styles.primaryButtonText}>{lastSyncedAt ? 'Sync now' : 'Continue'}</Text>}
                 </Pressable>
                 <Pressable accessibilityRole="button" disabled={busy} onPress={handleDisconnect} style={styles.secondaryButton}>
                   <Text style={styles.secondaryButtonText}>Disconnect this device</Text>
