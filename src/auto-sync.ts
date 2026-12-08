@@ -26,10 +26,7 @@ async function runSync(requestPermissions: boolean): Promise<{ saved_metrics: nu
     await SecureStore.setItemAsync(LAST_ATTEMPT_KEY, new Date().toISOString());
     try {
       const data = await readHealthData({ requestPermissions });
-      if (!data.metrics.length && !data.workouts.length) {
-        if (requestPermissions) {
-          throw new Error('No health records were shared for the last 14 days. Check permissions and connected data sources.');
-        }
+      if (!requestPermissions && !data.metrics.length && !data.workouts.length) {
         return null;
       }
 

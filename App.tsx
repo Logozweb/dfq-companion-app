@@ -47,7 +47,7 @@ export default function App() {
         setAutoSyncError(status.lastError || '');
         if (saved) {
           setConnection(saved);
-          await registerHourlyAutoSync();
+          await registerHourlyAutoSync().catch(() => {});
         }
       })
       .catch((error) => setNotice(error instanceof Error ? error.message : 'Could not initialize automatic syncing.'))
@@ -103,7 +103,7 @@ export default function App() {
       const saved = await loginDevice(email, password, platform, Platform.OS === 'ios' ? 'iPhone' : 'Android device');
       setConnection(saved);
       setPassword('');
-      await registerHourlyAutoSync();
+      await registerHourlyAutoSync().catch(() => {});
       setNotice('Device connected. Tap Continue below to choose which health data to share and start your first sync.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not pair this device.');
@@ -119,11 +119,15 @@ export default function App() {
     try {
       const result = await syncNow(true);
       if (!result) throw new Error('The saved device connection could not be loaded. Sign in to the DFQ account again.');
-      await registerHourlyAutoSync();
+      await registerHourlyAutoSync().catch(() => {});
       const status = await loadAutoSyncStatus();
       setLastSyncedAt(status.lastSyncedAt);
       setAutoSyncError('');
-      setNotice(`Sync complete: ${result.saved_metrics} daily measurements and ${result.saved_workouts} workouts sent.`);
+      setNotice(
+        result.saved_metrics > 0 || result.saved_workouts > 0
+          ? `Sync complete: ${result.saved_metrics} daily measurements and ${result.saved_workouts} workouts sent.`
+          : 'Sync complete. No new health measurements or workouts were found in the last 14 days.',
+      );
     } catch (error) {
       const status = await loadAutoSyncStatus();
       setLastSyncedAt(status.lastSyncedAt);
